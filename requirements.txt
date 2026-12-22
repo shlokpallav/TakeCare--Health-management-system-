@@ -9,4 +9,5 @@ python-multipart
 google-genai
 razorpay
 pyjwt
-pwdlib
+pwdlib[argon2]
+argon2-cffi
