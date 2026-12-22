@@ -19,7 +19,7 @@
       --warn-bg: #fef3c7;
       --warn-text: #92400e;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    *, *::before,*::after { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: var(--bg); color: var(--text); }
     .topbar {
       background: var(--surface); border-bottom: 1px solid var(--border);
@@ -61,7 +61,7 @@
   <header class="topbar">
     <div class="brand">TakeCare Console</div>
     <div class="api-row">
-      <input id="api-base" value="http://127.0.0.1:8000" style="width:210px;" />
+      <input id="api-base" value="https://takecare-health-management-system.onrender.com" style="width:320px;" />
       <span id="session-badge" class="badge warn">Logged out</span>
       <button class="sec" onclick="logout()">Logout</button>
     </div>
