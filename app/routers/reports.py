@@ -1,3 +1,4 @@
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,9 +16,15 @@ from app.services.report_extractor import extract_lab_report_json
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
-UPLOAD_DIR = Path("/Users/shlokpallav/Desktop/TakeCare/uploads/reports")
+UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads/reports"))
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+MIME_TO_EXT = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
+ALLOWED_MIME_TYPES = set(MIME_TO_EXT.keys())
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
@@ -88,6 +95,31 @@ def _to_out(report: Report) -> ReportOut:
     )
 
 
+def _flatten_numeric(data: dict[str, Any], prefix: str = "") -> dict[str, float]:
+    out: dict[str, float] = {}
+    for k, v in data.items():
+        key = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[key] = float(v)
+        elif isinstance(v, dict):
+            out.update(_flatten_numeric(v, key))
+    return out
+
+
+def _normalize_wbc_pair(
+    base_val: float | None,
+    target_val: float | None,
+) -> tuple[float | None, float | None, bool]:
+    if base_val is None or target_val is None:
+        return base_val, target_val, False
+    b, t = float(base_val), float(target_val)
+    if b < 100 and t >= 1000:
+        return b, round(t / 1000.0, 2), True
+    if t < 100 and b >= 1000:
+        return round(b / 1000.0, 2), t, True
+    return b, t, False
+
+
 @router.post("/upload", response_model=ReportOut, status_code=status.HTTP_201_CREATED)
 async def upload_report_with_vision(
     patient_id: uuid.UUID = Form(...),
@@ -101,7 +133,8 @@ async def upload_report_with_vision(
             detail="No approved consent or access",
         )
 
-    if file.content_type not in ALLOWED_MIME_TYPES:
+    content_type = (file.content_type or "").lower()
+    if content_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only JPEG, PNG, or WEBP images are allowed",
@@ -116,12 +149,12 @@ async def upload_report_with_vision(
             detail="File exceeds 10 MB limit",
         )
 
-    ext = Path(file.filename or "report.jpg").suffix.lower() or ".jpg"
+    ext = MIME_TO_EXT[content_type]
     stored_name = f"{uuid.uuid4()}{ext}"
     (UPLOAD_DIR / stored_name).write_bytes(content)
 
     try:
-        extracted = extract_lab_report_json(content, file.content_type)
+        extracted = extract_lab_report_json(content, content_type)
     except Exception as exc:
         extracted = {"extraction_error": str(exc)}
 
@@ -239,24 +272,29 @@ def compare_reports(
 
     base_data = base.final_json or base.ai_raw_json or {}
     target_data = target.final_json or target.ai_raw_json or {}
-    all_keys = sorted(set(base_data.keys()) | set(target_data.keys()))
+
+    base_nums = _flatten_numeric(base_data)
+    target_nums = _flatten_numeric(target_data)
+    all_keys = sorted(set(base_nums.keys()) | set(target_nums.keys()))
 
     deltas: dict[str, Any] = {}
     for key in all_keys:
-        b_val = base_data.get(key)
-        t_val = target_data.get(key)
+        b_val = base_nums.get(key)
+        t_val = target_nums.get(key)
+        unit_normalized = False
+        if key.endswith(".wbc") or key == "wbc":
+            b_val, t_val, unit_normalized = _normalize_wbc_pair(b_val, t_val)
+
         entry: dict[str, Any] = {"base": b_val, "target": t_val}
-        if (
-            isinstance(b_val, (int, float))
-            and isinstance(t_val, (int, float))
-            and not isinstance(b_val, bool)
-            and not isinstance(t_val, bool)
-        ):
+        if unit_normalized:
+            entry["unit_normalized"] = True
+            entry["normalized_unit"] = "x10E3/uL"
+        if b_val is not None and t_val is not None:
             diff = round(t_val - b_val, 4)
             pct = round((diff / b_val) * 100, 2) if b_val != 0 else None
             entry.update({"diff": diff, "pct_change": pct, "changed": diff != 0})
         else:
-            entry.update({"changed": b_val != t_val})
+            entry.update({"changed": True})
         deltas[key] = entry
 
     db.add(

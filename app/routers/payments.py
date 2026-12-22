@@ -1,6 +1,8 @@
 import json
 import os
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -15,12 +17,17 @@ from app.services.razorpay_service import (
     verify_webhook_signature,
 )
 
+try:
+    from app.models import DoctorProfile  # type: ignore
+except ImportError:  # pragma: no cover
+    DoctorProfile = None  # type: ignore
+
 router = APIRouter(prefix="/payments/razorpay", tags=["payments"])
 
 
 class CreateOrderRequest(BaseModel):
     consultation_id: uuid.UUID
-    amount_paise: int = 50000  # Fallback; DB fee column ho toh wahin se lo
+    amount_paise: int | None = None  # Optional fallback only if DB fee is absent
 
 
 class VerifyPaymentRequest(BaseModel):
@@ -30,8 +37,53 @@ class VerifyPaymentRequest(BaseModel):
     razorpay_signature: str
 
 
+def _resolve_amount_paise(db: Session, consultation: Consultation, fallback_paise: int | None) -> int:
+    # 1. Check DoctorProfile fee columns if present
+    if DoctorProfile is not None:
+        profile = db.scalar(
+            select(DoctorProfile).where(DoctorProfile.user_id == consultation.doctor_id)
+        )
+        if profile is not None:
+            for attr in ("consultation_fee_paise", "fee_paise"):
+                val = getattr(profile, attr, None)
+                if val is not None and int(val) >= 100:
+                    return int(val)
+            for attr in ("consultation_fee_inr", "consultation_fee", "fee_inr", "fee"):
+                val = getattr(profile, attr, None)
+                if val is not None:
+                    paise = int((Decimal(str(val)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                    if paise >= 100:
+                        return paise
+
+    # 2. Check Consultation fee columns if present
+    for attr in ("fee_paise", "amount_paise"):
+        val = getattr(consultation, attr, None)
+        if val is not None and int(val) >= 100:
+            return int(val)
+    for attr in ("fee_inr", "consultation_fee"):
+        val = getattr(consultation, attr, None)
+        if val is not None:
+            paise = int((Decimal(str(val)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            if paise >= 100:
+                return paise
+
+    # 3. Fallback (dev/unconfigured profile)
+    if fallback_paise is not None and fallback_paise >= 100:
+        return int(fallback_paise)
+
+    return 50000
+
+
+def _compute_split(amount_paise: int) -> tuple[int, int]:
+    fee_pct = int(os.getenv("PLATFORM_FEE_PERCENT", "10"))
+    fee_pct = max(0, min(fee_pct, 100))
+    platform_fee = (amount_paise * fee_pct) // 100
+    net_doctor = amount_paise - platform_fee
+    return platform_fee, net_doctor
+
+
 def _mark_payment_paid(db: Session, consultation: Consultation, payment: Payment, rzp_payment_id: str) -> None:
-    if payment.status == "captured":
+    if payment.status == "captured" and consultation.payment_status == "paid":
         return
 
     payment.status = "captured"
@@ -41,9 +93,7 @@ def _mark_payment_paid(db: Session, consultation: Consultation, payment: Payment
     consultation.status = "booked"
     consultation.razorpay_payment_id = rzp_payment_id
 
-    fee_pct = int(os.getenv("PLATFORM_FEE_PERCENT", "10"))
-    platform_fee = (payment.amount_paise * fee_pct) // 100
-    net_doctor = payment.amount_paise - platform_fee
+    platform_fee, net_doctor = _compute_split(payment.amount_paise)
 
     existing_payout = db.scalar(select(DoctorPayout).where(DoctorPayout.payment_id == payment.id))
     if not existing_payout:
@@ -68,6 +118,7 @@ def _mark_payment_paid(db: Session, consultation: Consultation, payment: Payment
                 "razorpay_order_id": payment.razorpay_order_id,
                 "razorpay_payment_id": rzp_payment_id,
                 "amount_paise": payment.amount_paise,
+                "platform_fee_paise": platform_fee,
                 "doctor_net_paise": net_doctor,
             },
         )
@@ -84,11 +135,15 @@ def create_order(
     if not consultation or consultation.patient_id != user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consultation not found")
 
-    if req.amount_paise < 100:
+    if consultation.payment_status == "paid":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Consultation is already paid")
+
+    amount_paise = _resolve_amount_paise(db, consultation, req.amount_paise)
+    if amount_paise < 100:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid amount")
 
     order = create_razorpay_order(
-        amount_paise=req.amount_paise,
+        amount_paise=amount_paise,
         receipt=f"tc_{str(consultation.id).replace('-', '')[:24]}",
         notes={
             "consultation_id": str(consultation.id),
@@ -104,22 +159,25 @@ def create_order(
             patient_id=consultation.patient_id,
             doctor_id=consultation.doctor_id,
             razorpay_order_id=order["id"],
-            amount_paise=req.amount_paise,
+            amount_paise=amount_paise,
             status="created",
         )
         db.add(payment)
     else:
         payment.razorpay_order_id = order["id"]
-        payment.amount_paise = req.amount_paise
+        payment.amount_paise = amount_paise
         payment.status = "created"
 
     consultation.razorpay_order_id = order["id"]
     consultation.payment_status = "pending"
     db.commit()
 
+    platform_fee, net_doctor = _compute_split(amount_paise)
     return {
         "order_id": order["id"],
-        "amount_paise": req.amount_paise,
+        "amount_paise": amount_paise,
+        "platform_fee_paise": platform_fee,
+        "doctor_net_paise": net_doctor,
         "currency": "INR",
         "key_id": os.getenv("RAZORPAY_KEY_ID", ""),
         "consultation_id": str(consultation.id),
@@ -143,7 +201,12 @@ def verify_payment(
     ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Razorpay signature")
 
-    payment = db.scalar(select(Payment).where(Payment.razorpay_order_id == req.razorpay_order_id))
+    payment = db.scalar(
+        select(Payment).where(
+            Payment.razorpay_order_id == req.razorpay_order_id,
+            Payment.consultation_id == consultation.id,
+        )
+    )
     if not payment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment order not found")
 
@@ -172,11 +235,17 @@ async def razorpay_webhook(
 
     payload = json.loads(raw_body.decode("utf-8"))
     event_type = payload.get("event", "")
-    event_id = x_razorpay_event_id or payload.get("payload", {}).get("payment", {}).get("entity", {}).get("id", "")
+    event_id = (
+        x_razorpay_event_id
+        or payload.get("payload", {}).get("payment", {}).get("entity", {}).get("id", "")
+    )
 
     if event_id:
         seen = db.scalar(
-            select(WebhookEvent).where(WebhookEvent.provider == "razorpay", WebhookEvent.event_id == event_id)
+            select(WebhookEvent).where(
+                WebhookEvent.provider == "razorpay",
+                WebhookEvent.event_id == event_id,
+            )
         )
         if seen:
             return {"status": "duplicate_ignored"}

@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TakeCare — Full Backend Dashboard</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --border: #dbe4ee;
+      --text: #0f172a;
+      --muted: #5b6b82;
+      --primary: #0284c7;
+      --primary-dark: #0369a1;
+      --ok-bg: #dcfce7;
+      --ok-text: #166534;
+      --warn-bg: #fef3c7;
+      --warn-text: #92400e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); }
+    .topbar {
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: 14px 22px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { font-size: 20px; font-weight: 800; color: var(--primary); }
+    .api-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, textarea, button {
+      padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); font-size: 13px;
+    }
+    textarea { width: 100%; min-height: 76px; font-family: ui-monospace, monospace; }
+    button { background: var(--primary); color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button:hover { background: var(--primary-dark); }
+    button.sec { background: #e2e8f0; color: var(--text); }
+    .layout { display: grid; grid-template-columns: 220px 1fr; gap: 18px; max-width: 1260px; margin: 20px auto; padding: 0 18px; }
+    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+    .nav { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 6px; height: fit-content; }
+    .nav button { width: 100%; text-align: left; background: transparent; color: var(--text); }
+    .nav button.active { background: #e0f2fe; color: var(--primary-dark); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 14px; }
+    .card h3 { margin-bottom: 10px; font-size: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kpi { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .kpi span { font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+    .kpi strong { display: block; font-size: 22px; margin-top: 4px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--ok-bg); color: var(--ok-text); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn-text); }
+    .item { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; background: #fcfdff; }
+    .muted { color: var(--muted); font-size: 12px; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 10px; overflow: auto; font-size: 12px; max-height: 280px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">TakeCare Console</div>
+    <div class="api-row">
+      <input id="api-base" value="http://127.0.0.1:8000" style="width:210px;" />
+      <span id="session-badge" class="badge warn">Logged out</span>
+      <button class="sec" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="nav">
+      <button class="active" data-tab="auth" onclick="openTab('auth')">1. Auth & OTP</button>
+      <button data-tab="consults" onclick="openTab('consults')">2. Consultations</button>
+      <button data-tab="payments" onclick="openTab('payments')">3. Payments & Payouts</button>
+      <button data-tab="reports" onclick="openTab('reports')">4. Reports & OCR</button>
+      <button data-tab="consent" onclick="openTab('consent')">5. Consent & Linking</button>
+      <button data-tab="reminders" onclick="openTab('reminders')">6. Reminders</button>
+      <button data-tab="explorer" onclick="openTab('explorer')">7. Raw API Tester</button>
+    </aside>
+
+    <main>
+      <!-- 1. AUTH & OTP -->
+      <section id="tab-auth" class="panel active">
+        <div class="grid-2">
+          <div class="card">
+            <h3>Login</h3>
+            <div class="row" style="flex-direction:column; align-items:stretch;">
+              <input id="login-email" type="email" placeholder="Email" />
+              <input id="login-pass" type="password" placeholder="Password" />
+              <button onclick="login()">Sign In</button>
+            </div>
+            <div class="item">
+              <div class="muted">Active JWT (stored in localStorage)</div>
+              <input id="jwt-input" placeholder="Paste Bearer token if needed" style="width:100%; margin-top:6px;" onchange="setToken(this.value)" />
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Register (Patient / Doctor)</h3>
+            <div class="row" style="flex-direction:column; align-items:stretch;">
+              <input id="reg-name" placeholder="Full Name" />
+              <input id="reg-email" type="email" placeholder="Email" />
+              <input id="reg-pass" type="password" placeholder="Password" />
+              <select id="reg-role">
+                <option value="patient">patient</option>
+                <option value="doctor">doctor</option>
+              </select>
+              <button onclick="registerUser()">Create Account</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Email OTP Verification</h3>
+          <div class="row">
+            <input id="otp-email" type="email" placeholder="Email" />
+            <button class="sec" onclick="sendOtp()">Send OTP</button>
+            <input id="otp-code" placeholder="6-digit OTP" style="width:130px;" />
+            <button onclick="verifyOtp()">Verify OTP</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. CONSULTATIONS -->
+      <section id="tab-consults" class="panel">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>Doctor Summary (<code>/consultations/doctor/summary</code>)</h3>
+            <button class="sec" onclick="loadDoctorSummary()">Refresh</button>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi"><span>Total</span><strong id="k-total">0</strong></div>
+            <div class="kpi"><span>Active</span><strong id="k-active">0</strong></div>
+            <div class="kpi"><span>Paid</span><strong id="k-paid">0</strong></div>
+            <div class="kpi"><span>Upcoming</span><strong id="k-upcoming">0</strong></div>
+            <div class="kpi"><span>Completed</span><strong id="k-completed">0</strong></div>
+            <div class="kpi"><span>Cancelled</span><strong id="k-cancelled">0</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Book Consultation</h3>
+          <div class="row">
+            <input id="book-doctor-id" type="number" placeholder="Doctor ID" style="width:130px;" />
+            <input id="book-date" type="date" value="2026-12-28" />
+            <input id="book-notes" placeholder="Notes / symptoms" style="flex:1; min-width:180px;" />
+            <button onclick="bookConsultation()">Book</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>Consultations List</h3>
+            <button class="sec" onclick="loadConsultations()">Reload</button>
+          </div>
+          <div id="consultations-box"></div>
+        </div>
+      </section>
+
+      <!-- 3. PAYMENTS & PAYOUTS -->
+      <section id="tab-payments" class="panel">
+        <div class="card">
+          <h3>Razorpay Order & Checkout</h3>
+          <div class="row">
+            <input id="pay-cid" type="number" placeholder="Consultation ID" style="width:160px;" />
+            <input id="pay-paise" type="number" placeholder="Amount (paise, e.g. 50000)" value="50000" style="width:190px;" />
+            <button onclick="createOrderAndPay()">Create Order & Pay</button>
+          </div>
+          <div id="pay-status" class="muted" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>Payments & Doctor Payouts Ledger</h3>
+            <button class="sec" onclick="loadPaymentsLedger()">Load Ledger</button>
+          </div>
+          <pre id="payments-box">Click "Load Ledger" to inspect /payments/* records.</pre>
+        </div>
+      </section>
+
+      <!-- 4. REPORTS & OCR -->
+      <section id="tab-reports" class="panel">
+        <div class="card">
+          <h3>Upload Report (OCR Draft Review)</h3>
+          <div class="row">
+            <input id="report-patient-id" type="number" placeholder="Patient ID (optional)" style="width:170px;" />
+            <input id="report-file" type="file" accept=".pdf,.png,.jpg,.jpeg" />
+            <button onclick="uploadReport()">Upload & Extract</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>Reports List (Verify Drafts)</h3>
+            <button class="sec" onclick="loadReports()">Reload</button>
+          </div>
+          <div id="reports-box"></div>
+        </div>
+      </section>
+
+      <!-- 5. CONSENT & LINKING -->
+      <section id="tab-consent" class="panel">
+        <div class="card">
+          <h3>Grant / Revoke Doctor Access</h3>
+          <div class="row">
+            <input id="consent-doctor-id" type="number" placeholder="Doctor ID" style="width:140px;" />
+            <button onclick="grantConsent()">Grant Access</button>
+            <button class="sec" onclick="loadConsents()">List Consents</button>
+          </div>
+          <div id="consent-box"></div>
+        </div>
+      </section>
+
+      <!-- 6. REMINDERS -->
+      <section id="tab-reminders" class="panel">
+        <div class="card">
+          <h3>Create Medicine / Appointment Reminder</h3>
+          <div class="row">
+            <input id="rem-title" placeholder="Title (e.g. Vitamin D)" style="flex:1; min-width:180px;" />
+            <input id="rem-time" placeholder="Time / Schedule (e.g. 09:00)" style="width:160px;" />
+            <button onclick="createReminder()">Add Reminder</button>
+            <button class="sec" onclick="loadReminders()">Reload</button>
+          </div>
+          <div id="reminders-box"></div>
+        </div>
+      </section>
+
+      <!-- 7. RAW API TESTER -->
+      <section id="tab-explorer" class="panel">
+        <div class="card">
+          <h3>Direct Backend Endpoint Tester</h3>
+          <div class="row" style="margin-bottom:8px;">
+            <select id="raw-method">
+              <option>GET</option>
+              <option>POST</option>
+              <option>PATCH</option>
+              <option>DELETE</option>
+            </select>
+            <input id="raw-path" value="/health" style="flex:1;" />
+            <button onclick="runRaw()">Send</button>
+          </div>
+          <textarea id="raw-body" placeholder='Optional JSON body, e.g. {"key":"value"}'></textarea>
+          <pre id="raw-output" style="margin-top:10px;">Response appears here...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    let token = localStorage.getItem("takecare_token") || "";
+    document.getElementById("jwt-input").value = token;
+    updateBadge();
+
+    function baseUrl() {
+      return document.getElementById("api-base").value.replace(/\/+$/, "");
+    }
+    function setToken(t) {
+      token = (t || "").trim();
+      if (token) localStorage.setItem("takecare_token", token);
+      else localStorage.removeItem("takecare_token");
+      document.getElementById("jwt-input").value = token;
+      updateBadge();
+    }
+    function logout() { setToken(""); }
+    function updateBadge() {
+      const b = document.getElementById("session-badge");
+      b.textContent = token ? "Authenticated" : "Logged out";
+      b.className = token ? "badge" : "badge warn";
+    }
+    function openTab(name) {
+      document.querySelectorAll(".nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      if (!(opts.body instanceof FormData)) headers["Content-Type"] = headers["Content-Type"] || "application/json";
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const res = await fetch(baseUrl() + path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function login() {
+      try {
+        const d = await api("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email: document.getElementById("login-email").value.trim(),
+            password: document.getElementById("login-pass").value,
+          }),
+        });
+        setToken(d.access_token || "");
+        alert("Logged in");
+      } catch (e) { alert(e.message); }
+    }
+    async function registerUser() {
+      try {
+        await api("/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: document.getElementById("reg-name").value.trim(),
+            email: document.getElementById("reg-email").value.trim(),
+            password: document.getElementById("reg-pass").value,
+            role: document.getElementById("reg-role").value,
+          }),
+        });
+        alert("Registered");
+      } catch (e) { alert(e.message); }
+    }
+    async function sendOtp() {
+      try {
+        await api("/auth/send-otp", { method: "POST", body: JSON.stringify({ email: document.getElementById("otp-email").value.trim() }) });
+        alert("OTP sent");
+      } catch (e) { alert(e.message); }
+    }
+    async function verifyOtp() {
+      try {
+        await api("/auth/verify-otp", {
+          method: "POST",
+          body: JSON.stringify({ email: document.getElementById("otp-email").value.trim(), otp: document.getElementById("otp-code").value.trim() }),
+        });
+        alert("OTP verified");
+      } catch (e) { alert(e.message); }
+    }
+
+    async function loadDoctorSummary() {
+      try {
+        const d = await api("/consultations/doctor/summary");
+        document.getElementById("k-total").textContent = d.total_appointments ?? 0;
+        document.getElementById("k-active").textContent = d.active_appointments ?? 0;
+        document.getElementById("k-paid").textContent = d.paid_appointments ?? 0;
+        document.getElementById("k-upcoming").textContent = d.upcoming_appointments ?? 0;
+        document.getElementById("k-completed").textContent = d.completed_appointments ?? 0;
+        document.getElementById("k-cancelled").textContent = d.cancelled_appointments ?? 0;
+      } catch (e) { alert(e.message); }
+    }
+    async function bookConsultation() {
+      try {
+        await api("/consultations/book", {
+          method: "POST",
+          body: JSON.stringify({
+            doctor_id: Number(document.getElementById("book-doctor-id").value),
+            consult_date: document.getElementById("book-date").value,
+            notes: document.getElementById("book-notes").value,
+          }),
+        });
+        await loadConsultations();
+      } catch (e) { alert(e.message); }
+    }
+    async function loadConsultations() {
+      const box = document.getElementById("consultations-box");
+      try {
+        const rows = await api("/consultations");
+        box.innerHTML = (rows || []).map(r => {
+          const paid = r.status === "booked" && r.payment_status === "paid";
+          return `<div class="item row" style="justify-content:space-between;">
+            <div><strong>#${r.id}</strong> — ${r.status} | payment: ${r.payment_status || "pending"} | pay_id: ${r.razorpay_payment_id || "—"}</div>
+            ${paid ? `<span class="badge">Booked • Paid</span>` : `<button onclick="startPay(${r.id}, 50000)">Pay Now</button>`}
+          </div>`;
+        }).join("") || `<div class="muted">No records.</div>`;
+      } catch (e) { box.innerHTML = `<div class="muted">${e.message}</div>`; }
+    }
+
+    async function createOrderAndPay() {
+      const cid = Number(document.getElementById("pay-cid").value);
+      const paise = Number(document.getElementById("pay-paise").value || 50000);
+      await startPay(cid, paise);
+    }
+    async function startPay(consultationId, amountPaise) {
+      try {
+        const order = await api("/payments/razorpay/order", {
+          method: "POST",
+          body: JSON.stringify({ consultation_id: consultationId, amount_paise: amountPaise }),
+        });
+        document.getElementById("pay-status").textContent = "Order created: " + (order.order_id || "");
+        const rzp = new Razorpay({
+          key: order.key_id,
+          amount: order.amount_paise,
+          currency: order.currency || "INR",
+          order_id: order.order_id,
+          name: "TakeCare",
+          handler: async function (resp) {
+            await api("/payments/razorpay/verify", {
+              method: "POST",
+              body: JSON.stringify({
+                consultation_id: consultationId,
+                razorpay_order_id: resp.razorpay_order_id,
+                razorpay_payment_id: resp.razorpay_payment_id,
+                razorpay_signature: resp.razorpay_signature,
+              }),
+            });
+            await loadConsultations();
+            await loadDoctorSummary();
+          },
+        });
+        rzp.open();
+      } catch (e) { alert(e.message); }
+    }
+    async function loadPaymentsLedger() {
+      try {
+        const [payments, payouts] = await Promise.allSettled([
+          api("/payments"),
+          api("/payments/payouts"),
+        ]);
+        document.getElementById("payments-box").textContent = JSON.stringify({ payments, payouts }, null, 2);
+      } catch (e) { alert(e.message); }
+    }
+
+    async function uploadReport() {
+      try {
+        const f = document.getElementById("report-file").files[0];
+        if (!f) return alert("Choose a file first");
+        const fd = new FormData();
+        fd.append("file", f);
+        const pid = document.getElementById("report-patient-id").value;
+        if (pid) fd.append("patient_id", pid);
+        await api("/reports/upload", { method: "POST", body: fd });
+        await loadReports();
+      } catch (e) { alert(e.message); }
+    }
+    async function loadReports() {
+      const box = document.getElementById("reports-box");
+      try {
+        const rows = await api("/reports");
+        box.innerHTML = (rows || []).map(r => `<div class="item row" style="justify-content:space-between;">
+          <div><strong>Report #${r.id}</strong> — status: ${r.status || r.review_status || "draft_review"}</div>
+          <button class="sec" onclick="verifyReport(${r.id})">Verify</button>
+        </div>`).join("") || `<div class="muted">No reports.</div>`;
+      } catch (e) { box.innerHTML = `<div class="muted">${e.message}</div>`; }
+    }
+    async function verifyReport(id) {
+      try {
+        await api(`/reports/${id}/verify`, { method: "POST" });
+        await loadReports();
+      } catch (e) { alert(e.message); }
+    }
+
+    async function grantConsent() {
+      try {
+        await api("/consent/grant", { method: "POST", body: JSON.stringify({ doctor_id: Number(document.getElementById("consent-doctor-id").value) }) });
+        await loadConsents();
+      } catch (e) { alert(e.message); }
+    }
+    async function loadConsents() {
+      try {
+        const rows = await api("/consent");
+        document.getElementById("consent-box").innerHTML = `<pre>${JSON.stringify(rows, null, 2)}</pre>`;
+      } catch (e) { alert(e.message); }
+    }
+
+    async function createReminder() {
+      try {
+        await api("/reminders", {
+          method: "POST",
+          body: JSON.stringify({
+            title: document.getElementById("rem-title").value.trim(),
+            schedule_time: document.getElementById("rem-time").value.trim(),
+          }),
+        });
+        await loadReminders();
+      } catch (e) { alert(e.message); }
+    }
+    async function loadReminders() {
+      try {
+        const rows = await api("/reminders");
+        document.getElementById("reminders-box").innerHTML = `<pre>${JSON.stringify(rows, null, 2)}</pre>`;
+      } catch (e) { alert(e.message); }
+    }
+
+    async function runRaw() {
+      const method = document.getElementById("raw-method").value;
+      const path = document.getElementById("raw-path").value.trim();
+      const rawBody = document.getElementById("raw-body").value.trim();
+      try {
+        const opts = { method };
+        if (method !== "GET" && rawBody) opts.body = rawBody;
+        const data = await api(path, opts);
+        document.getElementById("raw-output").textContent = JSON.stringify(data, null, 2);
+      } catch (e) {
+        document.getElementById("raw-output").textContent = "Error: " + e.message;
+      }
+    }
+  </script>
+</body>
+</html>

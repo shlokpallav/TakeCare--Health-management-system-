@@ -44,3 +44,19 @@ app.include_router(consultations_router)
 from app.routers.payments import router as payments_router
 
 app.include_router(payments_router)
+
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "null",  # direct file:// open ke liye sirf local dev mein
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
