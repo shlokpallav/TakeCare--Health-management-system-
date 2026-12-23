@@ -1,7 +1,8 @@
+from datetime import datetime
 import secrets
 import uuid
 from typing import Literal
-from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
@@ -10,16 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import AuditLog, DoctorProfile, PatientProfile, User
+from app.models import AuditLog, DoctorProfile, EmailOTP, PatientProfile, User
 from app.security import create_access_token, decode_access_token, hash_password, verify_password
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
-from app.db import get_db
-from app.models import AuditLog, EmailOTP, User
 from app.services.email_otp import generate_otp_code, hash_otp, otp_expiry, send_otp_email
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -186,7 +181,8 @@ def me(user: User = Depends(get_current_user)) -> dict[str, str]:
         "role": user.role,
         "email": user.email or "",
     }
-    
+
+
 class VerifyOTPRequest(BaseModel):
     email: EmailStr
     otp: str = Field(min_length=6, max_length=6)
@@ -268,6 +264,11 @@ def resend_email_otp(req: ResendOTPRequest, db: Session = Depends(get_db)) -> di
     if user.is_verified:
         return {"message": "Email already verified", "is_verified": True}
 
-    _issue_and_send_otp(user, db)
-    db.commit()
+    try:
+        _issue_and_send_otp(user, db)
+        db.commit()
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
     return {"message": "OTP sent to email"}
