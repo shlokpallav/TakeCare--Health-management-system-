@@ -1,15 +1,13 @@
 from datetime import datetime, timedelta
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import smtplib
 from email.message import EmailMessage
 import urllib.error
 import urllib.request
-import json
-
-from app.config import settings
 
 
 def generate_otp_code() -> str:
@@ -21,7 +19,11 @@ def otp_expiry(minutes: int = 10) -> datetime:
 
 
 def _otp_secret() -> bytes:
-    secret = getattr(settings, "JWT_SECRET", None) or os.getenv("JWT_SECRET", "dev-otp-secret")
+    secret = (
+        os.getenv("JWT_SECRET")
+        or os.getenv("JWT_SECRET_KEY")
+        or "dev-otp-secret"
+    ).strip()
     return secret.encode("utf-8")
 
 
@@ -31,11 +33,11 @@ def hash_otp(email: str, code: str) -> str:
 
 
 def _send_via_smtp(to_email: str, subject: str, body: str, from_email: str) -> None:
-    host = (os.getenv("SMTP_HOST") or getattr(settings, "SMTP_HOST", "") or "").strip()
-    port = int(os.getenv("SMTP_PORT") or getattr(settings, "SMTP_PORT", 587) or 587)
-    username = (os.getenv("SMTP_USER") or getattr(settings, "SMTP_USER", "") or "").strip()
-    password = (os.getenv("SMTP_PASSWORD") or getattr(settings, "SMTP_PASSWORD", "") or "").strip()
-    use_tls = (os.getenv("SMTP_TLS", "true")).strip().lower() in {"1", "true", "yes"}
+    host = (os.getenv("SMTP_HOST") or "").strip()
+    port = int((os.getenv("SMTP_PORT") or "587").strip())
+    username = (os.getenv("SMTP_USER") or "").strip()
+    password = (os.getenv("SMTP_PASSWORD") or "").strip()
+    use_tls = (os.getenv("SMTP_TLS") or "true").strip().lower() in {"1", "true", "yes"}
 
     if not host or not username or not password:
         raise RuntimeError("SMTP configuration incomplete (SMTP_HOST, SMTP_USER, SMTP_PASSWORD required)")
@@ -66,7 +68,7 @@ def _send_via_smtp(to_email: str, subject: str, body: str, from_email: str) -> N
 
 
 def _send_via_resend(to_email: str, subject: str, body: str, from_email: str) -> None:
-    api_key = (os.getenv("RESEND_API_KEY") or getattr(settings, "RESEND_API_KEY", "") or "").strip()
+    api_key = (os.getenv("RESEND_API_KEY") or "").strip()
     if not api_key:
         raise RuntimeError("RESEND_API_KEY not configured")
 
@@ -115,9 +117,12 @@ def send_otp_email(to_email: str, code: str, role: str = "user") -> None:
     )
     from_email = (
         os.getenv("SMTP_FROM")
-        or getattr(settings, "SMTP_FROM", "")
         or os.getenv("SMTP_USER")
         or "onboarding@resend.dev"
     ).strip()
 
-    smtp_host = (os.getenv("SMTP_HOST") or getattr(settings, "SMTP_HOST", "") or "").strip
+    smtp_host = (os.getenv("SMTP_HOST") or "").strip()
+    if smtp_host:
+        _send_via_smtp(to_email=to_email, subject=subject, body=body, from_email=from_email)
+    else:
+        _send_via_resend(to_email=to_email, subject=subject, body=body, from_email=from_email)
