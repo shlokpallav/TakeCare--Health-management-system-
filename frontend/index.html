@@ -309,7 +309,7 @@
     }
     async function sendOtp() {
       try {
-        await api("/auth/send-otp", { method: "POST", body: JSON.stringify({ email: document.getElementById("otp-email").value.trim() }) });
+        await api("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email: document.getElementById("otp-email").value.trim() }) });
         alert("OTP sent");
       } catch (e) { alert(e.message); }
     }
