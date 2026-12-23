@@ -1,92 +1,123 @@
+from datetime import datetime, timedelta
 import hashlib
-import json
+import hmac
 import os
 import secrets
 import smtplib
+from email.message import EmailMessage
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
+import json
+
+from app.config import settings
 
 
 def generate_otp_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def hash_otp(email: str, code: str) -> str:
-    secret = os.getenv("OTP_SECRET", os.getenv("JWT_SECRET", "takecare-otp-secret"))
-    payload = f"{email.strip().lower()}:{code}:{secret}".encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
 def otp_expiry(minutes: int = 10) -> datetime:
-    ttl = int(os.getenv("EMAIL_OTP_EXPIRE_MINUTES", str(minutes)))
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=ttl)
+    return datetime.utcnow() + timedelta(minutes=minutes)
 
 
-def send_otp_email(to_email: str, code: str, role: str) -> None:
-    ttl_minutes = os.getenv("EMAIL_OTP_EXPIRE_MINUTES", "10")
-    subject = "Your TakeCare Email Verification OTP"
-    text_body = (
-        f"Hello ({role}),\n\n"
-        f"Your TakeCare verification OTP is: {code}\n"
-        f"It expires in {ttl_minutes} minutes.\n\n"
-        f"If you did not request this, ignore this email."
-    )
+def _otp_secret() -> bytes:
+    secret = getattr(settings, "JWT_SECRET", None) or os.getenv("JWT_SECRET", "dev-otp-secret")
+    return secret.encode("utf-8")
 
-    resend_key = os.getenv("RESEND_API_KEY", "").strip()
-    sender = os.getenv("SMTP_FROM", "onboarding@resend.dev").strip()
 
-    if resend_key:
-        payload = {
-            "from": sender,
-            "to": [to_email],
-            "subject": subject,
-            "text": text_body,
-        }
-        req = urllib.request.Request(
-            "https://api.resend.com/emails",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {resend_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "TakeCare-OTP/1.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
-                print(f"[RESEND OTP SENT] status={resp.status} to={to_email} body={body}")
-                if 200 <= resp.status < 300:
-                    return
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore")
-            print(f"[RESEND OTP ERROR] status={exc.code} to={to_email} detail={detail}")
-            raise RuntimeError(f"Resend API error ({exc.code}): {detail}") from exc
-        except Exception as exc:
-            print(f"[RESEND OTP ERROR] to={to_email} err={exc}")
-            raise RuntimeError(f"Resend API request failed: {exc}") from exc
+def hash_otp(email: str, code: str) -> str:
+    msg = f"{email.strip().lower()}:{code.strip()}".encode("utf-8")
+    return hmac.new(_otp_secret(), msg, hashlib.sha256).hexdigest()
 
-    host = os.getenv("SMTP_HOST", "").strip()
-    if not host:
-        print(f"[DEV SMTP OTP] role={role} to={to_email} otp={code}")
-        return
 
-    port = int(os.getenv("SMTP_PORT", "587"))
-    user = os.getenv("SMTP_USER")
-    password = os.getenv("SMTP_PASSWORD")
-    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+def _send_via_smtp(to_email: str, subject: str, body: str, from_email: str) -> None:
+    host = (os.getenv("SMTP_HOST") or getattr(settings, "SMTP_HOST", "") or "").strip()
+    port = int(os.getenv("SMTP_PORT") or getattr(settings, "SMTP_PORT", 587) or 587)
+    username = (os.getenv("SMTP_USER") or getattr(settings, "SMTP_USER", "") or "").strip()
+    password = (os.getenv("SMTP_PASSWORD") or getattr(settings, "SMTP_PASSWORD", "") or "").strip()
+    use_tls = (os.getenv("SMTP_TLS", "true")).strip().lower() in {"1", "true", "yes"}
+
+    if not host or not username or not password:
+        raise RuntimeError("SMTP configuration incomplete (SMTP_HOST, SMTP_USER, SMTP_PASSWORD required)")
 
     msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = sender or user or "noreply@takecare.local"
+    msg["From"] = from_email
     msg["To"] = to_email
-    msg.set_content(text_body)
+    msg["Subject"] = subject
+    msg.set_content(body)
 
-    with smtplib.SMTP(host, port, timeout=15) as server:
-        if use_tls:
-            server.starttls()
-        if user and password:
-            server.login(user, password)
-        server.send_message(msg)
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=20) as server:
+                server.login(username, password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as server:
+                server.ehlo()
+                if use_tls:
+                    server.starttls()
+                    server.ehlo()
+                server.login(username, password)
+                server.send_message(msg)
+        print(f"[SMTP OTP SENT] to={to_email}")
+    except Exception as exc:
+        print(f"[SMTP OTP ERROR] to={to_email} err={exc}")
+        raise RuntimeError(f"SMTP OTP error: {exc}") from exc
+
+
+def _send_via_resend(to_email: str, subject: str, body: str, from_email: str) -> None:
+    api_key = (os.getenv("RESEND_API_KEY") or getattr(settings, "RESEND_API_KEY", "") or "").strip()
+    if not api_key:
+        raise RuntimeError("RESEND_API_KEY not configured")
+
+    payload = json.dumps(
+        {
+            "from": from_email,
+            "to": [to_email],
+            "subject": subject,
+            "text": body,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "TakeCare-OTP/1.0",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp_body = resp.read().decode("utf-8", errors="replace")
+            if resp.status >= 400:
+                raise RuntimeError(f"Resend API error ({resp.status}): {resp_body}")
+            print(f"[RESEND OTP SENT] to={to_email} status={resp.status}")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        print(f"[RESEND OTP ERROR] to={to_email} status={exc.code} body={err_body}")
+        raise RuntimeError(f"Resend API error ({exc.code}): {err_body}") from exc
+    except Exception as exc:
+        print(f"[RESEND OTP ERROR] to={to_email} err={exc}")
+        raise RuntimeError(f"Resend API error: {exc}") from exc
+
+
+def send_otp_email(to_email: str, code: str, role: str = "user") -> None:
+    subject = "TakeCare Email Verification OTP"
+    body = (
+        f"Hello,\n\n"
+        f"Your TakeCare ({role}) verification OTP is: {code}\n"
+        f"This code is valid for 10 minutes.\n\n"
+        f"If you did not request this, please ignore this email."
+    )
+    from_email = (
+        os.getenv("SMTP_FROM")
+        or getattr(settings, "SMTP_FROM", "")
+        or os.getenv("SMTP_USER")
+        or "onboarding@resend.dev"
+    ).strip()
+
+    smtp_host = (os.getenv("SMTP_HOST") or getattr(settings, "SMTP_HOST", "") or "").strip
