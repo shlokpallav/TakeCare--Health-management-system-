@@ -4,8 +4,6 @@ import hmac
 import json
 import os
 import secrets
-import smtplib
-from email.message import EmailMessage
 import urllib.error
 import urllib.request
 
@@ -32,39 +30,45 @@ def hash_otp(email: str, code: str) -> str:
     return hmac.new(_otp_secret(), msg, hashlib.sha256).hexdigest()
 
 
-def _send_via_smtp(to_email: str, subject: str, body: str, from_email: str) -> None:
-    host = (os.getenv("SMTP_HOST") or "").strip()
-    port = int((os.getenv("SMTP_PORT") or "587").strip())
-    username = (os.getenv("SMTP_USER") or "").strip()
-    password = (os.getenv("SMTP_PASSWORD") or "").strip()
-    use_tls = (os.getenv("SMTP_TLS") or "true").strip().lower() in {"1", "true", "yes"}
+def _send_via_brevo(to_email: str, subject: str, body: str, from_email: str) -> None:
+    api_key = (os.getenv("BREVO_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("BREVO_API_KEY not configured")
 
-    if not host or not username or not password:
-        raise RuntimeError("SMTP configuration incomplete (SMTP_HOST, SMTP_USER, SMTP_PASSWORD required)")
+    sender_name = (os.getenv("BREVO_SENDER_NAME") or "TakeCare").strip()
+    payload = json.dumps(
+        {
+            "sender": {"name": sender_name, "email": from_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "textContent": body,
+        }
+    ).encode("utf-8")
 
-    msg = EmailMessage()
-    msg["From"] = from_email
-    msg["To"] = to_email
-    msg["Subject"] = subject
-    msg.set_content(body)
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
 
     try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=20) as server:
-                server.login(username, password)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=20) as server:
-                server.ehlo()
-                if use_tls:
-                    server.starttls()
-                    server.ehlo()
-                server.login(username, password)
-                server.send_message(msg)
-        print(f"[SMTP OTP SENT] to={to_email}")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp_body = resp.read().decode("utf-8", errors="replace")
+            if resp.status >= 400:
+                raise RuntimeError(f"Brevo API error ({resp.status}): {resp_body}")
+            print(f"[BREVO OTP SENT] to={to_email} status={resp.status}")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        print(f"[BREVO OTP ERROR] to={to_email} status={exc.code} body={err_body}")
+        raise RuntimeError(f"Brevo API error ({exc.code}): {err_body}") from exc
     except Exception as exc:
-        print(f"[SMTP OTP ERROR] to={to_email} err={exc}")
-        raise RuntimeError(f"SMTP OTP error: {exc}") from exc
+        print(f"[BREVO OTP ERROR] to={to_email} err={exc}")
+        raise RuntimeError(f"Brevo API error: {exc}") from exc
 
 
 def _send_via_resend(to_email: str, subject: str, body: str, from_email: str) -> None:
@@ -117,12 +121,11 @@ def send_otp_email(to_email: str, code: str, role: str = "user") -> None:
     )
     from_email = (
         os.getenv("SMTP_FROM")
-        or os.getenv("SMTP_USER")
+        or os.getenv("BREVO_SENDER_EMAIL")
         or "onboarding@resend.dev"
     ).strip()
 
-    smtp_host = (os.getenv("SMTP_HOST") or "").strip()
-    if smtp_host:
-        _send_via_smtp(to_email=to_email, subject=subject, body=body, from_email=from_email)
+    if (os.getenv("BREVO_API_KEY") or "").strip():
+        _send_via_brevo(to_email=to_email, subject=subject, body=body, from_email=from_email)
     else:
         _send_via_resend(to_email=to_email, subject=subject, body=body, from_email=from_email)
