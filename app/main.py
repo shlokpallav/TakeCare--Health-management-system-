@@ -54,6 +54,7 @@ app.add_middleware(
         "http://localhost:5500",
         "http://127.0.0.1:3000",
         "http://localhost:3000",
+        "https://takecare-health-management-system-f.vercel.app",
         "null",  # direct file:// open ke liye sirf local dev mein
     ],
     allow_credentials=True,
